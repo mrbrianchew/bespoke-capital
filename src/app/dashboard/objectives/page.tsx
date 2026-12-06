@@ -3216,6 +3216,15 @@ function CriticalIllnessTab({ ff, p, updateP, isCouple, clientName, spouseName, 
             {/* Mortgage — toggleable, shown if mortgages exist */}
             {mortgages.length > 0 && (() => {
               const on = p.ciIncludeMortgageCI !== false
+              // Mismatch check: Properties tab drives this figure; Expenses is only a fallback.
+              // Warn if the mortgage instalments typed into Expenses (cash + CPF OA, household)
+              // are higher than the Properties total — a loan may be missing from Properties.
+              const isDetailedExp = (p.expenseMode ?? ff.expense_mode ?? 'simple') === 'detailed'
+              const expensesMortMonthly = (isDetailedExp
+                ? (Number(ff.d_mortgage_cash) || 0) + (Number(ff.d_mortgage_cpf) || 0) + (isCouple ? (Number(ff.d2_mortgage_cash) || 0) + (Number(ff.d2_mortgage_cpf) || 0) : 0)
+                : (Number((ff as any).s_mortgage) || 0) + (isCouple ? (Number((ff as any).s2_mortgage) || 0) : 0)) / 12
+              const propertiesMortMonthly = mortgages.reduce((sum, m) => sum + m.monthlyRepayment, 0)
+              const mortMismatch = expensesMortMonthly - propertiesMortMonthly >= 1
               return (
                 <div style={{ background: '#F5F0E8', borderRadius: 8, padding: '16px 20px', marginBottom: 12, borderLeft: `3px solid ${on ? '#A8834A' : '#E8E4DC'}` }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: on ? 12 : 0 }}>
@@ -3228,6 +3237,11 @@ function CriticalIllnessTab({ ff, p, updateP, isCouple, clientName, spouseName, 
                       <div style={{ fontSize: 11, color: '#aaa', fontFamily: 'Inter' }}>Monthly repayments × recovery window</div>
                     </div>
                   </div>
+                  {on && mortMismatch && (
+                    <div style={{ background: '#FBF3E4', border: '1px solid #E8D5B0', borderRadius: 6, padding: '10px 12px', marginBottom: 12, fontSize: 12, fontFamily: 'Inter', color: '#6B5530', lineHeight: 1.5 }}>
+                      <strong style={{ fontWeight: 600 }}>Mortgage doesn't match.</strong> Properties tab: {fmt(propertiesMortMonthly)}/mth. Expenses (cash + CPF OA): {fmt(expensesMortMonthly)}/mth. Using the Properties tab — a loan may be missing there.
+                    </div>
+                  )}
                   {on && (
                     <>
                       {isCouple ? (
