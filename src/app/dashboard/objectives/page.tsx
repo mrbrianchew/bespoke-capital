@@ -119,6 +119,8 @@ interface ProtectionData {
   ciYears?: number
   ciMortgagePctClient?: number
   ciMortgagePctSpouse?: number
+  // Property ids the advisor has unticked on the CI mortgage card (default: all included)
+  ciExcludedMortgageIds?: string[]
   includeEduInCI?: boolean
   // Expenses-mode CI add-on toggles (separate from D/TPD's provideEducationFund and
   // income-mode's ciIncludeMortgageInIncome/ciIncludeEduInIncome — isolated so toggling
@@ -322,6 +324,37 @@ function fv(rate: number, nper: number, pmt: number): number {
 function fmt(n: number): string {
   return '$' + Math.round(n).toLocaleString('en-SG')
 }
+
+// Monthly repayment for one property, exactly as the CI mortgage calc uses it.
+// Entered repayment wins. Otherwise: with a real original loan, the original PMT;
+// with only an outstanding balance, amortise it over the REMAINING tenure
+// (not the 25-yr default), else the instalment is overstated.
+function ciPropertyMonthly(prop: any): number {
+  if (prop.monthlyRepayment) return prop.monthlyRepayment
+  const startDate = prop.loanStartDate ?? ''
+  const initialTenure = prop.initialTenure ?? 25
+  const interestRate = prop.interestRate ?? 0
+  const initialLoan = prop.initialLoanAmount ?? prop.outstanding ?? 0
+  const outstanding = prop.outstanding ?? calcAmortizedBalance(initialLoan, interestRate, initialTenure, startDate)
+  let remainingTenure = prop.remainingTenure ?? initialTenure
+  if (!prop.remainingTenure && startDate) {
+    const [mm, yyyy] = startDate.split('/')
+    if (mm && yyyy) {
+      const start = new Date(parseInt(yyyy), parseInt(mm) - 1)
+      const elapsedYears = (new Date().getTime() - start.getTime()) / (1000 * 60 * 60 * 24 * 365.25)
+      remainingTenure = Math.max(0, Math.round(initialTenure - elapsedYears))
+    }
+  }
+  const hasOriginal = !!prop.initialLoanAmount
+  const principal = hasOriginal ? initialLoan : outstanding
+  const years = hasOriginal ? initialTenure : (remainingTenure > 0 ? remainingTenure : initialTenure)
+  if (!(principal > 0 && years > 0)) return 0
+  if (interestRate === 0) return principal / (years * 12)
+  const r = interestRate / 100 / 12
+  const n = years * 12
+  return principal * r * Math.pow(1 + r, n) / (Math.pow(1 + r, n) - 1)
+}
+const hasLoanDetails = (prop: any) => !!(prop.initialLoanAmount || prop.outstanding || prop.monthlyRepayment)
 
 function getAge(dob?: string): number {
   if (!dob) return 10
@@ -1220,24 +1253,7 @@ const coverageTerm = (() => {
         }
       }
 
-      // Entered repayment wins. Otherwise: with a real original loan, the original
-      // PMT; with only an outstanding balance, amortise it over the REMAINING tenure
-      // (not the 25-yr default), else the instalment is overstated.
-      let monthlyRepayment = prop.monthlyRepayment
-      if (!monthlyRepayment) {
-        const hasOriginal = !!prop.initialLoanAmount
-        const principal = hasOriginal ? initialLoan : outstanding
-        const years = hasOriginal ? initialTenure : (remainingTenure > 0 ? remainingTenure : initialTenure)
-        if (principal > 0 && years > 0) {
-          if (interestRate === 0) {
-            monthlyRepayment = principal / (years * 12)
-          } else {
-            const r = interestRate / 100 / 12
-            const n = years * 12
-            monthlyRepayment = principal * r * Math.pow(1+r,n) / (Math.pow(1+r,n)-1)
-          }
-        }
-      }
+      const monthlyRepayment = ciPropertyMonthly(prop)
 
       return {
         id: prop.id,
@@ -1256,7 +1272,8 @@ const coverageTerm = (() => {
     // CI has its own coverage % (the slider on the CI tab), isolated from the
     // D/TPD per-property elections — same pattern as the CI education fund.
     const ciMortPct = ((who === 'client' ? p.ciMortgagePctClient : p.ciMortgagePctSpouse) ?? 100) / 100
-    let mortgageCI = mortgages.reduce((sum, m) => sum + m.monthlyRepayment * 12 * ciYrs * ciMortPct, 0)
+    const ciExcluded = p.ciExcludedMortgageIds ?? []
+    let mortgageCI = mortgages.filter(m => !ciExcluded.includes(m.id)).reduce((sum, m) => sum + m.monthlyRepayment * 12 * ciYrs * ciMortPct, 0)
     // No property loan details entered → fall back to the mortgage instalments in
     // Expenses (household total: cash + CPF OA, both people; flat, instalments
     // don't inflate). Never added on top of property-based figures (no double count).
@@ -2927,6 +2944,36 @@ function CIPreviewRow({ isCouple, clientName, spouseName, clientVal, spouseVal, 
   )
 }
 
+function CIMortgagePicker({ properties, excluded, onChange }: {
+  properties: any[]; excluded: string[]; onChange: (ids: string[]) => void
+}) {
+  const loans = properties.filter(hasLoanDetails)
+  if (loans.length < 2) return null // one loan: the card's own checkbox already covers it
+  const toggle = (id: string) => onChange(excluded.includes(id) ? excluded.filter(x => x !== id) : [...excluded, id])
+  const noneSelected = loans.every(l => excluded.includes(l.id))
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#999', fontFamily: 'Inter', marginBottom: 6 }}>Properties to cover</div>
+      <div style={{ display: 'grid', gap: 6 }}>
+        {loans.map(l => {
+          const incl = !excluded.includes(l.id)
+          return (
+            <div key={l.id} onClick={() => toggle(l.id)}
+              style={{ display: 'flex', alignItems: 'center', gap: 10, background: '#fff', border: '1px solid #E8E4DC', borderRadius: 6, padding: '8px 12px', cursor: 'pointer' }}>
+              <div style={{ width: 16, height: 16, borderRadius: 3, flexShrink: 0, background: incl ? '#A8834A' : 'transparent', border: `1.5px solid ${incl ? '#A8834A' : '#ccc'}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                {incl && <span style={{ color: '#fff', fontSize: 9, lineHeight: 1 }}>✓</span>}
+              </div>
+              <div style={{ flex: 1, fontSize: 12, fontFamily: 'Inter', color: incl ? '#1C1A17' : '#aaa' }}>{l.label || 'Property'}</div>
+              <div style={{ fontSize: 12, fontFamily: 'DM Mono, monospace', color: incl ? '#A8834A' : '#bbb' }}>{fmt(ciPropertyMonthly(l))}/mth</div>
+            </div>
+          )
+        })}
+      </div>
+      {noneSelected && <div style={{ fontSize: 11, color: '#A8834A', fontFamily: 'Inter', marginTop: 6 }}>No property selected — mortgage need is $0.</div>}
+    </div>
+  )
+}
+
 function CICoverageWindowSlider({ ciYears, label, description, onUpdate }: {
   ciYears: number; label: string; description: string; onUpdate: (v: number) => void
 }) {
@@ -3223,7 +3270,7 @@ function CriticalIllnessTab({ ff, p, updateP, isCouple, clientName, spouseName, 
               const expensesMortMonthly = (isDetailedExp
                 ? (Number(ff.d_mortgage_cash) || 0) + (Number(ff.d_mortgage_cpf) || 0) + (isCouple ? (Number(ff.d2_mortgage_cash) || 0) + (Number(ff.d2_mortgage_cpf) || 0) : 0)
                 : (Number((ff as any).s_mortgage) || 0) + (isCouple ? (Number((ff as any).s2_mortgage) || 0) : 0)) / 12
-              const propertiesMortMonthly = mortgages.reduce((sum, m) => sum + m.monthlyRepayment, 0)
+              const propertiesMortMonthly = (ff.properties ?? []).filter(hasLoanDetails).reduce((sum: number, prop: any) => sum + ciPropertyMonthly(prop), 0)
               const mortMismatch = expensesMortMonthly - propertiesMortMonthly >= 1
               return (
                 <div style={{ background: '#F5F0E8', borderRadius: 8, padding: '16px 20px', marginBottom: 12, borderLeft: `3px solid ${on ? '#A8834A' : '#E8E4DC'}` }}>
@@ -3244,6 +3291,7 @@ function CriticalIllnessTab({ ff, p, updateP, isCouple, clientName, spouseName, 
                   )}
                   {on && (
                     <>
+                      <CIMortgagePicker properties={ff.properties ?? []} excluded={p.ciExcludedMortgageIds ?? []} onChange={ids => updateP({ ciExcludedMortgageIds: ids })} />
                       {isCouple ? (
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginBottom: 8 }}>
                           <PersonSlider label={clientName} value={p.ciMortgagePctClient ?? 100} onChange={v => updateP({ ciMortgagePctClient: v })} color="#A8834A" unit="%" />
@@ -3429,6 +3477,7 @@ function CriticalIllnessTab({ ff, p, updateP, isCouple, clientName, spouseName, 
                 </div>
                 {p.ciIncludeMortgageInIncome && (
                   <>
+                    <CIMortgagePicker properties={ff.properties ?? []} excluded={p.ciExcludedMortgageIds ?? []} onChange={ids => updateP({ ciExcludedMortgageIds: ids })} />
                     {isCouple ? (
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginBottom: 8 }}>
                         <PersonSlider label={clientName} value={p.ciMortgagePctClient ?? 100} onChange={v => updateP({ ciMortgagePctClient: v })} color="#A8834A" unit="%" />
