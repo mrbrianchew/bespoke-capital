@@ -1223,7 +1223,7 @@ async function revokeShare(token: string, clear: () => void) {
             <div>
   <div style={{fontSize:9,letterSpacing:'0.13em',textTransform:'uppercase',color:'var(--ink3)',marginBottom:8}}>Share For</div>
   <div style={{display:'flex',gap:8,flexWrap:'wrap' as const}}>
-    {[{key:'client',label:clientName},...(hasSpouseOnFile?[{key:'spouse',label:spouseName}]:[]),...(children.length>0?[{key:'dependents',label:'Dependents'}]:[])].map(p=>(
+    {[{key:'client',label:clientName},...(hasSpouseOnFile?[{key:'spouse',label:spouseName}]:[]),...(children.length>0?[{key:'dependents',label:'Dependents'}]:[]),...(hasSpouseOnFile||children.length>0?[{key:'all',label:children.length>0?'Family':'Couple'}]:[])].map(p=>(
       <button key={p.key} onClick={()=>setSharePerson(p.key)}
         style={{padding:'7px 16px',fontSize:12,border:`1px solid ${sharePerson===p.key?'#1C1A17':'var(--line)'}`,
           background:sharePerson===p.key?'#1C1A17':'white',color:sharePerson===p.key?'white':'var(--ink)',cursor:'pointer'}}>
@@ -1265,7 +1265,7 @@ async function revokeShare(token: string, clear: () => void) {
             <div style={{padding:'16px',background:'#F5F3EE',border:'1px solid #E0DDD6'}}>
               <div style={{fontSize:10,color:'var(--ink3)',marginBottom:6,letterSpacing:'0.08em',textTransform:'uppercase'}}>Your shareable link</div>
               <div style={{fontFamily:'Cormorant Garamond,Georgia,serif',fontSize:16,color:'var(--ink)',marginBottom:6}}>
-                Portfolio Summary {new Date().getFullYear()} — {sharePerson==='spouse'?spouseName:sharePerson==='dependents'?(children.length===1?(children[0]?.name||'Dependent'):'Dependents'):clientName}
+                Portfolio Summary {new Date().getFullYear()} — {sharePerson==='all'?(children.length>0?`${clientName} & Family`:`${clientName} & ${spouseName}`):sharePerson==='spouse'?spouseName:sharePerson==='dependents'?(children.length===1?(children[0]?.name||'Dependent'):'Dependents'):clientName}
               </div>
               <div style={{fontSize:10,color:'var(--ink3)',fontFamily:'DM Mono,monospace',wordBreak:'break-all' as const}}>{shareLink}</div>
             </div>
@@ -1274,14 +1274,14 @@ async function revokeShare(token: string, clear: () => void) {
             </div>
             <button onClick={async()=>{
               const year = new Date().getFullYear()
-              const label = sharePerson==='spouse'?spouseName:sharePerson==='dependents'?(children.length===1?(children[0]?.name||'Dependent'):'Dependents'):clientName
+              const label = sharePerson==='all'?(children.length>0?`${clientName} & Family`:`${clientName} & ${spouseName}`):sharePerson==='spouse'?spouseName:sharePerson==='dependents'?(children.length===1?(children[0]?.name||'Dependent'):'Dependents'):clientName
               const text = `Portfolio Summary ${year} — ${label}\n\n${shareLink}`
               await navigator.clipboard.writeText(text)
               setShareCopied(true)
               setTimeout(()=>setShareCopied(false),3000)
             }}
               style={{padding:'10px',background:'#1C1A17',color:'#c8a96e',border:'none',cursor:'pointer',fontSize:13,fontWeight:500}}>
-              {shareCopied?'✓ Copied to clipboard!':'Copy "Portfolio Summary ' + new Date().getFullYear() + ' — ' + (sharePerson==='spouse'?spouseName:sharePerson==='dependents'?(children.length===1?(children[0]?.name||'Dependent'):'Dependents'):clientName) + '"'}
+              {shareCopied?'✓ Copied to clipboard!':'Copy "Portfolio Summary ' + new Date().getFullYear() + ' — ' + (sharePerson==='all'?(children.length>0?`${clientName} & Family`:`${clientName} & ${spouseName}`):sharePerson==='spouse'?spouseName:sharePerson==='dependents'?(children.length===1?(children[0]?.name||'Dependent'):'Dependents'):clientName) + '"'}
             </button>
             <div style={{fontSize:11,color:'var(--ink3)',textAlign:'center'}}>
               {shareExpiry==='permanent'?'This link does not expire.':shareExpiry==='7d'?'Expires in 7 days.':'Expires in 30 days.'}

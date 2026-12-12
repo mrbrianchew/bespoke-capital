@@ -277,6 +277,8 @@ export async function POST(req: Request, { params }: { params: { token: string }
       shareType,
       includedPersons,
       personLabels,
+      // Only the Family / Couple link needs everyone's age, for its per-person tabs
+      personAges: share.person === 'all' ? personAges : undefined,
       statusOverrides: shareType === 'payment_summary' ? statusOverrides : undefined,
       advisorName: advisor?.name || null,
       firmName: advisor?.firm || null,

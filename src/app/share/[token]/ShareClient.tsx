@@ -20,6 +20,29 @@ interface Policy {
 
 const ACTIVE_STATUSES = ['In-Force', 'Premium Holiday', 'Paid-up']
 
+// Family / Couple links (person === 'all') show one tab per person. Each tab is
+// the same view that person's own link gives, so cover is never added together.
+type TabKey = 'client' | 'spouse' | 'dependents'
+interface Household {
+  policies: Policy[]
+  claims: any[]
+  labels: Record<string, string>
+  ages: Record<string, number | null>
+}
+
+function belongsToTab(p: Policy, tab: TabKey): boolean {
+  if (tab === 'dependents') return typeof p.person === 'string' && p.person.startsWith('child_')
+  return p.person === tab
+}
+
+function tabsFor(labels: Record<string, string>): { key: TabKey; label: string }[] {
+  const childKeys = Object.keys(labels).filter(k => k.startsWith('child_'))
+  const tabs: { key: TabKey; label: string }[] = [{ key: 'client', label: labels.client || 'Client' }]
+  if (labels.spouse) tabs.push({ key: 'spouse', label: labels.spouse })
+  if (childKeys.length > 0) tabs.push({ key: 'dependents', label: childKeys.length === 1 ? labels[childKeys[0]] : 'Dependents' })
+  return tabs
+}
+
 function fmt(n: number|null|undefined) {
   if (!n || n===0) return '—'
   return '$' + Math.round(n).toLocaleString()
@@ -526,6 +549,8 @@ export default function SharePage({ params }: { params: { token: string } }) {
   const [statusOverrides, setStatusOverrides] = useState<Record<string, string>>({})
   const [personLabels, setPersonLabels] = useState<Record<string, string>>({})
   const [claimsHistory, setClaimsHistory] = useState<any[]>([])
+  const [household, setHousehold] = useState<Household | null>(null)
+  const [tab, setTab] = useState<TabKey>('client')
   const [advisorName, setAdvisorName] = useState('')
   const [firmName, setFirmName] = useState('Bespoke Capital')
   const year = new Date().getFullYear()
@@ -541,6 +566,29 @@ export default function SharePage({ params }: { params: { token: string } }) {
     setHint(data.hint || '')
     if (data.firm) setFirmName(data.firm)
     setStage('gate')
+  }
+
+  function showTab(next: TabKey, home: Household) {
+    const own = home.policies.filter(p => belongsToTab(p, next))
+    const active = own.filter(p => ACTIVE_STATUSES.includes(p.status))
+    const ownIds = new Set(own.map(p => p.id))
+
+    // Same naming / age rules as a single-person link: several children have no
+    // one age to chart against, so the timeline is skipped for them.
+    let name = home.labels[next] || 'Client'
+    let age: number | null = home.ages[next] ?? null
+    if (next === 'dependents') {
+      const childKeys = Array.from(new Set(active.map(p => p.person)))
+      name = childKeys.length === 1 ? home.labels[childKeys[0]] || 'Dependent' : 'Dependents'
+      age = childKeys.length === 1 ? home.ages[childKeys[0]] ?? null : null
+    }
+
+    setTab(next)
+    setPolicies(active)
+    setSharedName(name)
+    setSharedAge(age)
+    setClaimsHistory(home.claims.filter(c => ownIds.has(c.policy_id)))
+    window.scrollTo(0, 0)
   }
 
   async function handleUnlock(pw: string) {
@@ -564,7 +612,7 @@ export default function SharePage({ params }: { params: { token: string } }) {
       return
     }
 
-    const { client, person, sharedPersonName, sharedPersonAge, policies: all, claimsHistory: claimsData, claimsShareData: claimsShare, shareType: sType, includedPersons: iPersons, statusOverrides: sOverrides, personLabels: pLabels, advisorName: aName, firmName: fName } = responseData
+    const { client, person, sharedPersonName, sharedPersonAge, policies: all, claimsHistory: claimsData, claimsShareData: claimsShare, shareType: sType, includedPersons: iPersons, statusOverrides: sOverrides, personLabels: pLabels, personAges, advisorName: aName, firmName: fName } = responseData
     if (client) {
       setClientName(client.name || 'Client')
       if (client.dob) setClientAge(Math.floor((Date.now() - new Date(client.dob).getTime()) / (365.25 * 24 * 3600 * 1000)))
@@ -588,6 +636,10 @@ export default function SharePage({ params }: { params: { token: string } }) {
       setPolicies([])
     } else if (st === 'payment_summary') {
       setPolicies((all as Policy[]).filter(p => !['Terminated','Surrendered','Matured'].includes(p.status)))
+    } else if (person === 'all') {
+      const home: Household = { policies: all as Policy[], claims: claimsData || [], labels: pLabels || {}, ages: personAges || {} }
+      setHousehold(home)
+      showTab('client', home)
     } else {
       const filtered = (all as Policy[]).filter(p => {
         if (!ACTIVE_STATUSES.includes(p.status)) return false
@@ -1074,8 +1126,20 @@ export default function SharePage({ params }: { params: { token: string } }) {
         </button>
       </div>
 
+      {household && (
+        <div className="no-print" role="tablist" style={{display:'flex',gap:4,overflowX:'auto',background:'white',borderBottom:'0.5px solid #E0DDD6',padding:'0 20px'}}>
+          {tabsFor(household.labels).map(t => (
+            <button key={t.key} role="tab" aria-selected={tab===t.key} onClick={()=>showTab(t.key, household)}
+              style={{padding:'14px 16px',background:'none',border:'none',borderBottom:`2px solid ${tab===t.key?'#A8834A':'transparent'}`,
+                color:tab===t.key?'#1C1A17':'#888',fontSize:12,fontWeight:tab===t.key?600:400,cursor:'pointer',whiteSpace:'nowrap',fontFamily:'Inter,sans-serif'}}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* PAGE 1 */}
-      <div ref={page1Ref}>
+      <div key={tab} ref={page1Ref}>
         <div className="pf-hero" style={hero('')}>
           <div>
             <div style={{fontSize:10,letterSpacing:'0.18em',textTransform:'uppercase',color:'rgba(168,131,74,0.7)',marginBottom:6}}>{firmName} · Wealth Protection</div>
@@ -1130,7 +1194,7 @@ export default function SharePage({ params }: { params: { token: string } }) {
           const catPols = policies.filter(p => p.categoryCode === cat.code)
           if (catPols.length === 0) return null
           return (
-            <div key={cat.code} className="print-break-before">
+            <div key={`${tab}-${cat.code}`} className="print-break-before">
               <div className="pf-hero" style={hero('')}>
                 <div>
                   <div style={{fontSize:9,letterSpacing:'0.16em',textTransform:'uppercase',color:'rgba(168,131,74,0.7)',marginBottom:3}}>{firmName} · Wealth Protection</div>
