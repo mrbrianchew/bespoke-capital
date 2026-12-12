@@ -216,22 +216,25 @@ const PANEL_STATUS_LABEL: Record<'panel' | 'non_panel', string> = { panel: 'Pane
 // independent of premium payment frequency. Returns the [start,end] window
 // (both ISO date strings) containing `forDateIso`.
 function getPolicyYearWindow(inceptionDateIso: string, forDateIso: string): { start: string; end: string } {
-  const inc = new Date(inceptionDateIso)
-  const forDate = new Date(forDateIso)
-  let year = forDate.getFullYear()
-  let start = new Date(year, inc.getMonth(), inc.getDate())
-  if (start.getTime() > forDate.getTime()) {
-    year -= 1
-    start = new Date(year, inc.getMonth(), inc.getDate())
-  }
-  const end = new Date(start)
-  end.setFullYear(end.getFullYear() + 1)
-  end.setDate(end.getDate() - 1)
-  const iso = (d: Date) => d.toISOString().slice(0, 10)
-  return { start: iso(start), end: iso(end) }
+  // Pure calendar-date maths in UTC, so the browser's time zone can't shift the day.
+  const [, month, day] = inceptionDateIso.slice(0, 10).split('-').map(Number)
+  let year = Number(forDateIso.slice(0, 4))
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+  if (iso(Date.UTC(year, month - 1, day)) > forDateIso) year -= 1
+  return { start: iso(Date.UTC(year, month - 1, day)), end: iso(Date.UTC(year + 1, month - 1, day - 1)) }
+}
+// Today's date in Singapore (toISOString gives yesterday before 8am).
+function todaySg() {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Singapore' })
+}
+// Rows saved before the time-zone fix start one day early; still treat them as the same year.
+function isSameYearStart(savedStart: string, windowStart: string) {
+  const dayBefore = new Date(Date.parse(windowStart) - 86400000).toISOString().slice(0, 10)
+  return savedStart === windowStart || savedStart === dayBefore
 }
 function fmtYearRange(start: string, end: string) {
-  return `${fmtDate(start)} – ${fmtDate(end)}`
+  const f = (iso: string) => new Date(iso).toLocaleDateString('en-SG', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  return `${f(start)} – ${f(end)}`
 }
 function newLineItem(claimId: string, section: 'pre' | 'in' | 'post'): Omit<LineItemRow, 'id'> {
   return {
@@ -579,11 +582,11 @@ function MedicalClaimsPage() {
       const { data: terms } = await supabase.from('policy_year_terms').select('*').eq('policy_id', mainPolicy!.id).order('year_start', { ascending: false })
       if (cancelled) return
       const existing = (terms || []) as PolicyYearTerm[]
-      const window = getPolicyYearWindow(mainPolicy!.inceptionDate!, new Date().toISOString().slice(0, 10))
-      const currentExists = existing.some(t => t.year_start === window.start)
-      if (currentExists) {
+      const window = getPolicyYearWindow(mainPolicy!.inceptionDate!, todaySg())
+      const current = existing.find(t => isSameYearStart(t.year_start, window.start))
+      if (current) {
         setPolicyYearTerms(existing)
-        setSelectedYearStart(prev => prev && existing.some(t => t.year_start === prev) ? prev : window.start)
+        setSelectedYearStart(prev => prev && existing.some(t => t.year_start === prev) ? prev : current.year_start)
       } else {
         const prior = existing[0] // already sorted desc, so [0] is most recent
         const { data: created } = await supabase.from('policy_year_terms').insert({
@@ -616,6 +619,7 @@ function MedicalClaimsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mainPolicy?.id, claims, lineItems])
 
+  const currentYearStart = mainPolicy?.inceptionDate ? getPolicyYearWindow(mainPolicy.inceptionDate, todaySg()).start : null
   const selectedTerm = policyYearTerms.find(t => t.year_start === selectedYearStart) || null
   const yearClaimIds = new Set(
     selectedTerm ? claims.filter(c => c.policy_id === mainPolicy?.id && c.opened_date >= selectedTerm.year_start && c.opened_date <= selectedTerm.year_end).map(c => c.id) : []
@@ -1318,8 +1322,9 @@ function MedicalClaimsPage() {
                   <div className="claims-scroll" style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 2 }}>
                     {policyYearTerms.map(t => (
                       <button key={t.id} onClick={() => setSelectedYearStart(t.year_start)}
-                        style={{ ...pillBase, fontSize: 11.5, padding: '6px 12px', ...(t.year_start === selectedYearStart ? pillActive : pillInactive) }}>
+                        style={{ ...pillBase, fontSize: 11.5, padding: '6px 12px', ...(t.year_start === selectedYearStart ? pillActive : pillInactive), whiteSpace: 'nowrap', flexShrink: 0 }}>
                         {fmtYearRange(t.year_start, t.year_end)}
+                        {currentYearStart && isSameYearStart(t.year_start, currentYearStart) ? ' · Current' : ''}
                       </button>
                     ))}
                   </div>
