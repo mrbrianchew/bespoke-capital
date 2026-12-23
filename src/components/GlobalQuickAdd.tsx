@@ -57,12 +57,15 @@ function targetsFor(pipe: Pipe, items: ClientOpenItems): Target[] {
 
 export default function GlobalQuickAdd() {
   const router = useRouter()
-  const { advisor, clients, setClients, setActiveClient } = useDashboard()
+  const { advisor, clients, setClients, setActiveClient, spouseNames } = useDashboard()
 
   const [open, setOpen] = useState(false)
   const [step, setStep] = useState<Step>('client')
   const [search, setSearch] = useState('')
   const [client, setClient] = useState<ClientRow | null>(null)
+  // True when the search result picked was the client's spouse — a new
+  // service request is then saved with the spouse as Policy owner.
+  const [forSpouse, setForSpouse] = useState(false)
   const [loadingItems, setLoadingItems] = useState(false)
   const [items, setItems] = useState<ClientOpenItems | null>(null)
   const [pipe, setPipe] = useState<Pipe | null>(null)
@@ -84,22 +87,32 @@ export default function GlobalQuickAdd() {
   const [newSrType, setNewSrType] = useState('')
   const [newSrDesc, setNewSrDesc] = useState('')
 
-  const filteredClients = useMemo(() => {
+  // Clients, plus spouses once something is typed (children are not listed).
+  const results = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return clients.slice(0, 8)
-    return clients.filter(c => c.name.toLowerCase().includes(q)).slice(0, 8)
-  }, [search, clients])
+    if (!q) return clients.slice(0, 8).map(c => ({ c, spouse: false }))
+    const out: { c: ClientRow; spouse: boolean }[] = []
+    clients.forEach(c => {
+      if (c.name.toLowerCase().includes(q)) out.push({ c, spouse: false })
+      if ((spouseNames[c.id] || '').toLowerCase().includes(q)) out.push({ c, spouse: true })
+    })
+    return out.slice(0, 8)
+  }, [search, clients, spouseNames])
+
+  // The person picked: the spouse's name, or the client's.
+  const whoName = client ? (forSpouse && spouseNames[client.id]) || client.name : ''
 
   function reset() {
-    setStep('client'); setSearch(''); setClient(null); setItems(null); setPipe(null); setTarget(null)
+    setStep('client'); setSearch(''); setClient(null); setForSpouse(false); setItems(null); setPipe(null); setTarget(null)
     setKind('todo'); setText(''); setDate(''); setTime(''); setSaveError(null)
     setPendingClaimId(null); setNewClaimError(null); setNewSrType(''); setNewSrDesc('')
   }
 
   function close() { setOpen(false); reset() }
 
-  async function pickClient(c: ClientRow) {
+  async function pickClient(c: ClientRow, spouse: boolean) {
     setClient(c)
+    setForSpouse(spouse)
     setLoadingItems(true)
     setStep('target')
     const supabase = createClient()
@@ -220,7 +233,8 @@ export default function GlobalQuickAdd() {
     setSaveError(null)
     const supabase = createClient()
     const { error } = await supabase.from('service_requests').insert({
-      client_id: client.id, request_type: newSrType, description: newSrDesc.trim(), status: 'requested', field_values: {},
+      client_id: client.id, request_type: newSrType, description: newSrDesc.trim(), status: 'requested',
+      field_values: forSpouse ? { life_assured_override: 'spouse' } : {},
     })
     setSaving(false)
     if (error) { setSaveError('Could not create: ' + error.message); return }
@@ -256,12 +270,13 @@ export default function GlobalQuickAdd() {
             <div style={{ padding: '20px 20px calc(28px + env(safe-area-inset-bottom))' }}>
               {step === 'client' && (
                 <>
-                  <input autoFocus value={search} onChange={e => setSearch(e.target.value)} placeholder="Search clients…"
+                  <input autoFocus value={search} onChange={e => setSearch(e.target.value)} placeholder="Search client or spouse…"
                     style={{ width: '100%', padding: '10px 12px', fontSize: 13.5, border: `1px solid ${T.line}`, borderRadius: 8, outline: 'none', background: '#fff', marginBottom: 12 }} />
-                  {filteredClients.length === 0 && <div style={{ fontSize: 12, color: T.textFaint, padding: '10px 2px' }}>No matching clients.</div>}
-                  {filteredClients.map(c => (
-                    <div key={c.id} onClick={() => pickClient(c)} style={{ padding: '11px 12px', fontSize: 13, fontWeight: 600, color: T.text, background: '#fff', border: `1px solid ${T.line}`, borderRadius: 9, marginBottom: 6, cursor: 'pointer' }}>
-                      {c.name}
+                  {results.length === 0 && <div style={{ fontSize: 12, color: T.textFaint, padding: '10px 2px' }}>No matching clients.</div>}
+                  {results.map(({ c, spouse }) => (
+                    <div key={spouse ? `${c.id}-spouse` : c.id} onClick={() => pickClient(c, spouse)} style={{ padding: '11px 12px', fontSize: 13, fontWeight: 600, color: T.text, background: '#fff', border: `1px solid ${T.line}`, borderRadius: 9, marginBottom: 6, cursor: 'pointer' }}>
+                      {spouse ? spouseNames[c.id] : c.name}
+                      {spouse && <div style={{ fontSize: 11, fontWeight: 400, color: T.textFaint, marginTop: 1 }}>Spouse of {c.name}</div>}
                     </div>
                   ))}
                 </>
@@ -269,7 +284,7 @@ export default function GlobalQuickAdd() {
 
               {step === 'target' && (
                 <>
-                  <button onClick={() => setStep('client')} style={{ background: 'none', border: 'none', color: T.textFaint, fontSize: 11.5, cursor: 'pointer', padding: 0, marginBottom: 12 }}>← {client?.name}</button>
+                  <button onClick={() => setStep('client')} style={{ background: 'none', border: 'none', color: T.textFaint, fontSize: 11.5, cursor: 'pointer', padding: 0, marginBottom: 12 }}>← {whoName}{forSpouse && ` (spouse of ${client?.name})`}</button>
 
                   {newClaimError && <div style={{ fontSize: 12, color: T.rose, marginBottom: 12 }}>{newClaimError}</div>}
 
@@ -287,14 +302,15 @@ export default function GlobalQuickAdd() {
                           <div key={p} style={{ marginBottom: 18 }}>
                             <span style={{ fontFamily: 'DM Mono, monospace', fontSize: 8.5, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', padding: '3px 8px', borderRadius: 5, background: soft, color }}>{label}</span>
                             <div style={{ marginTop: 8 }}>
-                              <div
+                              {/* Quick-add claims are filed under the main client only */}
+                              {!(forSpouse && p === 'claims') && <div
                                 onClick={() => { if (saving) return; if (p === 'claims') startNewClaim(); else if (p === 'newbiz') setStep('newBizModal'); else openNewServiceForm() }}
                                 style={{
                                   padding: '11px 12px', background: 'none', border: `1px dashed ${T.line}`, borderRadius: 9, marginBottom: 6,
                                   cursor: saving ? 'default' : 'pointer', fontSize: 13, fontWeight: 600, color, opacity: saving ? 0.6 : 1,
                                 }}>
                                 {saving && p === 'claims' ? 'Setting up…' : newLabel}
-                              </div>
+                              </div>}
                               {targets.map(t => (
                                 <div key={t.id} onClick={() => pickTarget(p, t)} style={{ padding: '11px 12px', background: '#fff', border: `1px solid ${T.line}`, borderRadius: 9, marginBottom: 6, cursor: 'pointer' }}>
                                   <div style={{ fontSize: 13, fontWeight: 600, color: T.text }}>{t.label}</div>
@@ -326,8 +342,8 @@ export default function GlobalQuickAdd() {
 
               {step === 'newServiceForm' && client && (
                 <>
-                  <button onClick={() => setStep('target')} style={{ background: 'none', border: 'none', color: T.textFaint, fontSize: 11.5, cursor: 'pointer', padding: 0, marginBottom: 12 }}>← {client.name}</button>
-                  <div style={{ fontSize: 11, color: T.textFaint, marginBottom: 14 }}>New Service Request for {client.name}</div>
+                  <button onClick={() => setStep('target')} style={{ background: 'none', border: 'none', color: T.textFaint, fontSize: 11.5, cursor: 'pointer', padding: 0, marginBottom: 12 }}>← {whoName}</button>
+                  <div style={{ fontSize: 11, color: T.textFaint, marginBottom: 14 }}>New Service Request for {whoName}{forSpouse && ` (spouse of ${client.name})`}</div>
 
                   <select value={newSrType} onChange={e => setNewSrType(e.target.value)}
                     style={{ width: '100%', padding: '10px 12px', fontSize: 13, border: `1px solid ${T.line}`, borderRadius: 8, outline: 'none', background: '#fff', marginBottom: 10 }}>
@@ -402,7 +418,7 @@ export default function GlobalQuickAdd() {
                 <div style={{ textAlign: 'center', padding: '20px 0' }}>
                   <div style={{ fontSize: 32, marginBottom: 10 }}>✓</div>
                   <div style={{ fontSize: 14, fontWeight: 600, color: T.text, marginBottom: 18 }}>
-                    {doneKind === 'service' ? `Service request created for ${client.name}.` : `Added for ${client.name}.`}
+                    {doneKind === 'service' ? `Service request created for ${whoName}.` : `Added for ${client.name}.`}
                   </div>
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
                     <button onClick={reset} style={{ padding: '9px 16px', fontSize: 12.5, fontWeight: 600, border: `1px solid ${T.line}`, borderRadius: 8, background: '#fff', color: T.textDim, cursor: 'pointer' }}>Add another</button>
